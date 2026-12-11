@@ -3,21 +3,29 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import imageio_ffmpeg
 import yt_dlp
 
 logger = logging.getLogger("tubewave.downloader")
+
+# Ensure serverless read-only filesystems (e.g. Vercel) use writable /tmp for Deno & yt-dlp caches
+_TMP_BASE = Path(tempfile.gettempdir())
+os.environ.setdefault("DENO_DIR", str(_TMP_BASE / "tubewave_deno"))
+os.environ.setdefault("XDG_CACHE_HOME", str(_TMP_BASE / "tubewave_cache"))
 
 AudioFormat = Literal["mp3", "flac", "wav"]
 
@@ -36,16 +44,24 @@ VALID_WAV_DEPTHS = {"16", "24"}
 VALID_SAMPLE_RATES = {"44100", "48000"}
 
 MAX_DURATION_SECONDS = int(os.getenv("MAX_DURATION_SECONDS", "1800"))
+MAX_COOKIES_CHARS = 250_000
 
 
 class DownloadError(Exception):
     """Domain error with an HTTP status code and user-friendly Indonesian message."""
 
-    def __init__(self, message: str, status_code: int = 400, hint: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 400,
+        hint: str | None = None,
+        code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.hint = hint
+        self.code = code
 
 
 @dataclass
@@ -67,6 +83,45 @@ class ConvertedAudio:
 def get_ffmpeg_path() -> str:
     """Return the bundled static FFmpeg executable path from imageio-ffmpeg."""
     return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def get_deno_path() -> str | None:
+    """Locate the bundled Deno binary (from PyPI `deno` package) or system PATH."""
+    try:
+        import deno  # type: ignore[import-not-found]
+
+        bin_path = deno.find_deno_bin()
+        if bin_path and Path(bin_path).exists():
+            return str(bin_path)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("deno package lookup failed: %s", exc)
+    return shutil.which("deno")
+
+
+def get_auth_status() -> dict[str, bool]:
+    """Report whether server-side cookies, proxy, and Deno JS runtime are configured."""
+    has_raw = bool(os.getenv("YT_COOKIES", "").strip())
+    has_b64 = bool(os.getenv("YT_COOKIES_BASE64", "").strip())
+    has_proxy = bool(os.getenv("YT_PROXY", "").strip())
+    return {
+        "cookies_configured": has_raw or has_b64,
+        "proxy_configured": has_proxy,
+        "deno_ready": bool(get_deno_path()),
+    }
+
+
+def extract_video_id(url: str) -> str:
+    """Extract the 11-char YouTube video ID when present."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host in ("youtu.be", "www.youtu.be"):
+        return parsed.path.strip("/").split("/")[0]
+    if parsed.path == "/watch":
+        return parse_qs(parsed.query).get("v", [""])[0]
+    for prefix in ("/shorts/", "/embed/", "/live/", "/v/"):
+        if parsed.path.startswith(prefix):
+            return parsed.path[len(prefix) :].split("/")[0]
+    return ""
 
 
 def validate_youtube_url(raw_url: str) -> str:
@@ -123,19 +178,47 @@ def build_content_disposition(filename: str) -> str:
     return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_quoted}'
 
 
-def _write_optional_cookies(temp_dir: Path) -> str | None:
-    """Decode optional YT_COOKIES_BASE64 env var into a temporary Netscape cookie file."""
-    cookies_b64 = os.getenv("YT_COOKIES_BASE64", "").strip()
-    if not cookies_b64:
-        return None
-    try:
-        cookie_bytes = base64.b64decode(cookies_b64)
+def _normalize_cookie_text(raw_text: str) -> str:
+    """Normalize Netscape cookies.txt pasted into env vars or form fields."""
+    text = raw_text.strip()
+    # Support single-line env vars where newlines were escaped as literal \n
+    if "\n" not in text and "\\n" in text:
+        text = text.replace("\\r\\n", "\n").replace("\\n", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text and not text.startswith("# Netscape HTTP Cookie File") and not text.startswith("# HTTP Cookie File"):
+        text = "# Netscape HTTP Cookie File\n" + text
+    return text + "\n"
+
+
+def _write_optional_cookies(temp_dir: Path, request_cookies_txt: str | None = None) -> str | None:
+    """Write per-request or env-configured Netscape cookies into an isolated temp file."""
+    if request_cookies_txt and request_cookies_txt.strip():
+        if len(request_cookies_txt) > MAX_COOKIES_CHARS:
+            raise DownloadError("Ukuran teks cookies terlalu besar.", status_code=400)
         cookie_path = temp_dir / "cookies.txt"
-        cookie_path.write_bytes(cookie_bytes)
+        cookie_path.write_text(_normalize_cookie_text(request_cookies_txt), encoding="utf-8")
         return str(cookie_path)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to decode YT_COOKIES_BASE64: %s", exc)
-        return None
+
+    cookies_raw = os.getenv("YT_COOKIES", "").strip()
+    if cookies_raw:
+        try:
+            cookie_path = temp_dir / "cookies.txt"
+            cookie_path.write_text(_normalize_cookie_text(cookies_raw), encoding="utf-8")
+            return str(cookie_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to write YT_COOKIES: %s", exc)
+
+    cookies_b64 = os.getenv("YT_COOKIES_BASE64", "").strip()
+    if cookies_b64:
+        try:
+            cookie_bytes = base64.b64decode(cookies_b64)
+            cookie_path = temp_dir / "cookies.txt"
+            cookie_path.write_bytes(cookie_bytes)
+            return str(cookie_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to decode YT_COOKIES_BASE64: %s", exc)
+
+    return None
 
 
 def _base_ydl_opts(cookie_file: str | None = None) -> dict[str, Any]:
@@ -148,7 +231,12 @@ def _base_ydl_opts(cookie_file: str | None = None) -> dict[str, Any]:
         "socket_timeout": 30,
         "retries": 2,
         "extractor_retries": 2,
+        "cachedir": str(_TMP_BASE / "tubewave_ytdlp_cache"),
+        "ffmpeg_location": get_ffmpeg_path(),
     }
+    deno_path = get_deno_path()
+    if deno_path:
+        opts["js_runtimes"] = {"deno": {"path": deno_path}}
     if cookie_file:
         opts["cookiefile"] = cookie_file
     proxy = os.getenv("YT_PROXY", "").strip()
@@ -157,21 +245,57 @@ def _base_ydl_opts(cookie_file: str | None = None) -> dict[str, Any]:
     return opts
 
 
-def _translate_ytdlp_error(exc: Exception) -> DownloadError:
+def _is_auth_required_error(exc: Exception) -> bool:
+    lower = str(exc).lower()
+    return (
+        "sign in to confirm" in lower
+        or "not a bot" in lower
+        or "confirm your age" in lower
+        or "cookies" in lower and "authentication" in lower
+    )
+
+
+def _translate_ytdlp_error(exc: Exception, had_cookies: bool = False) -> DownloadError:
     raw = str(exc)
     lower = raw.lower()
-    if "sign in to confirm" in lower or "not a bot" in lower or "confirm your age" in lower:
+    if _is_auth_required_error(exc):
+        if had_cookies:
+            hint = (
+                "Cookies yang digunakan mungkin sudah kedaluwarsa atau belum login ke YouTube. "
+                "Ekspor ulang cookies.txt terbaru dari browser lalu perbarui YT_COOKIES di Vercel "
+                "atau masukkan di panel Pengaturan Sesi YouTube."
+            )
+        else:
+            hint = (
+                "YouTube mewajibkan sesi login pada IP server cloud (Vercel). "
+                "Buka panel 'Pengaturan Sesi YouTube' di bawah untuk mengunggah cookies.txt Anda, "
+                "atau tambahkan environment variable YT_COOKIES / YT_COOKIES_BASE64 di Vercel."
+            )
         return DownloadError(
-            "YouTube meminta verifikasi bot atau login untuk video ini.",
+            "YouTube meminta verifikasi akun pada IP server saat ini.",
             status_code=403,
-            hint=(
-                "Jika aplikasi berjalan di server cloud (seperti Vercel), tambahkan environment "
-                "variable YT_COOKIES_BASE64 berisi cookies YouTube (format Netscape, base64)."
-            ),
+            hint=hint,
+            code="YOUTUBE_AUTH_REQUIRED",
         )
     if "private video" in lower:
         return DownloadError("Video ini bersifat pribadi (private) dan tidak dapat diakses.", status_code=403)
-    if "video unavailable" in lower or "not available" in lower or "removed" in lower:
+    if "requested format is not available" in lower or "only images are available" in lower:
+        logger.error("yt-dlp format unavailable: %s", raw)
+        return DownloadError(
+            "Stream audio tidak dapat diekstrak dari YouTube saat ini.",
+            status_code=502,
+            hint=(
+                "Pastikan server memiliki runtime Deno (yt-dlp[default,deno]) dan cookies sesi "
+                "YouTube yang masih aktif jika berjalan di Vercel."
+            ),
+        )
+    if (
+        "video unavailable" in lower
+        or "this video is not available" in lower
+        or "has been removed" in lower
+        or "removed by the uploader" in lower
+        or "not available in your country" in lower
+    ):
         return DownloadError("Video tidak tersedia, telah dihapus, atau dibatasi wilayahnya.", status_code=404)
     if "is live" in lower or "live event" in lower:
         return DownloadError("Siaran langsung (Live Stream) tidak didukung untuk konversi audio.", status_code=400)
@@ -194,14 +318,43 @@ def _pick_thumbnail(info: dict[str, Any]) -> str:
     return ""
 
 
-def fetch_video_info(raw_url: str) -> dict[str, Any]:
+def _fetch_oembed_fallback(url: str) -> dict[str, Any] | None:
+    """Use YouTube's official public oEmbed endpoint when yt-dlp requires login on cloud IPs."""
+    oembed_url = f"https://www.youtube.com/oembed?url={quote(url, safe='')}&format=json"
+    req = urllib.request.Request(oembed_url, headers={"User-Agent": "TubeWave/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        video_id = extract_video_id(url)
+        return {
+            "id": video_id,
+            "title": data.get("title") or "YouTube Video",
+            "channel": data.get("author_name") or "YouTube",
+            "duration": 0,
+            "thumbnail": data.get("thumbnail_url")
+            or (f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else ""),
+            "view_count": None,
+            "upload_date": None,
+            "webpage_url": url,
+            "max_duration_seconds": MAX_DURATION_SECONDS,
+            "requires_auth": True,
+        }
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        logger.warning("oEmbed fallback failed: %s", exc)
+        return None
+
+
+def fetch_video_info(raw_url: str, cookies_txt: str | None = None) -> dict[str, Any]:
     """Fetch YouTube video metadata without downloading the media file."""
     url = validate_youtube_url(raw_url)
     temp_dir = Path(tempfile.mkdtemp(prefix="ytinfo_"))
+    cookie_file: str | None = None
     try:
-        cookie_file = _write_optional_cookies(temp_dir)
+        cookie_file = _write_optional_cookies(temp_dir, cookies_txt)
         opts = _base_ydl_opts(cookie_file)
         opts["skip_download"] = True
+        opts["format"] = "bestaudio/best"
+        opts["ignore_no_formats_error"] = True
 
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -233,11 +386,16 @@ def fetch_video_info(raw_url: str) -> dict[str, Any]:
             "upload_date": info.get("upload_date"),
             "webpage_url": info.get("webpage_url") or url,
             "max_duration_seconds": MAX_DURATION_SECONDS,
+            "requires_auth": False,
         }
     except DownloadError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise _translate_ytdlp_error(exc) from exc
+        if _is_auth_required_error(exc):
+            oembed_info = _fetch_oembed_fallback(url)
+            if oembed_info is not None:
+                return oembed_info
+        raise _translate_ytdlp_error(exc, had_cookies=bool(cookie_file)) from exc
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -247,6 +405,7 @@ def download_and_convert_audio(
     audio_format: AudioFormat,
     quality: str | None = None,
     sample_rate: str = "44100",
+    cookies_txt: str | None = None,
 ) -> ConvertedAudio:
     """Download best audio stream from YouTube and transcode to MP3, FLAC, or WAV."""
     url = validate_youtube_url(raw_url)
@@ -258,8 +417,9 @@ def download_and_convert_audio(
         sample_rate = "44100"
 
     temp_dir = Path(tempfile.mkdtemp(prefix="ytaudio_"))
+    cookie_file: str | None = None
     try:
-        cookie_file = _write_optional_cookies(temp_dir)
+        cookie_file = _write_optional_cookies(temp_dir, cookies_txt)
         source_template = str(temp_dir / "source.%(ext)s")
 
         opts = _base_ydl_opts(cookie_file)
@@ -348,7 +508,6 @@ def download_and_convert_audio(
             logger.error("FFmpeg failed (rc=%s): %s", proc.returncode, proc.stderr)
             raise DownloadError("Konversi audio dengan FFmpeg gagal diproses.", status_code=500)
 
-        # Remove source file immediately to minimize /tmp usage while streaming output
         try:
             downloaded_path.unlink(missing_ok=True)
         except OSError:
@@ -372,4 +531,4 @@ def download_and_convert_audio(
         raise DownloadError("Waktu konversi habis. Coba video dengan durasi lebih pendek.", status_code=504) from exc
     except Exception as exc:  # noqa: BLE001
         shutil.rmtree(temp_dir, ignore_errors=True)
-        raise _translate_ytdlp_error(exc) from exc
+        raise _translate_ytdlp_error(exc, had_cookies=bool(cookie_file)) from exc

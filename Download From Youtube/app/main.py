@@ -20,6 +20,7 @@ from app.downloader import (
     build_content_disposition,
     download_and_convert_audio,
     fetch_video_info,
+    get_auth_status,
     get_ffmpeg_path,
 )
 
@@ -35,7 +36,7 @@ STATIC_DIR = BASE_DIR / "static"
 app = FastAPI(
     title="TubeWave — YouTube Audio Downloader",
     description="Convert and download YouTube videos to MP3, FLAC, and WAV.",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -52,6 +53,11 @@ if STATIC_DIR.exists():
 
 class VideoInfoRequest(BaseModel):
     url: str = Field(..., min_length=5, max_length=500, description="YouTube video URL")
+    cookies_txt: str | None = Field(
+        default=None,
+        max_length=250_000,
+        description="Optional Netscape cookies.txt for authenticated cloud requests (ephemeral, never stored)",
+    )
 
 
 class DownloadRequest(BaseModel):
@@ -62,6 +68,11 @@ class DownloadRequest(BaseModel):
         description="Format quality: bitrate for mp3 (128/192/256/320), compression for flac (0/5/8), bit depth for wav (16/24)",
     )
     sample_rate: Literal["44100", "48000"] = Field(default="44100", description="Audio sample rate in Hz")
+    cookies_txt: str | None = Field(
+        default=None,
+        max_length=250_000,
+        description="Optional Netscape cookies.txt for authenticated cloud requests (ephemeral, never stored)",
+    )
 
 
 @app.exception_handler(DownloadError)
@@ -69,6 +80,8 @@ async def download_error_handler(_request, exc: DownloadError) -> JSONResponse:
     payload: dict[str, str] = {"detail": exc.message}
     if exc.hint:
         payload["hint"] = exc.hint
+    if exc.code:
+        payload["code"] = exc.code
     return JSONResponse(status_code=exc.status_code, content=payload)
 
 
@@ -83,18 +96,21 @@ async def serve_index() -> FileResponse:
 @app.get("/api/health")
 async def health_check() -> dict[str, object]:
     ffmpeg_path = get_ffmpeg_path()
+    auth_status = get_auth_status()
     return {
         "status": "ok",
         "service": "TubeWave",
+        "version": "1.2.0",
         "formats": ["mp3", "flac", "wav"],
         "ffmpeg_ready": Path(ffmpeg_path).exists(),
+        **auth_status,
     }
 
 
 @app.post("/api/info")
 async def get_video_info_post(payload: VideoInfoRequest) -> dict[str, object]:
-    logger.info("Fetching video info for URL")
-    return await asyncio.to_thread(fetch_video_info, payload.url)
+    logger.info("Fetching video info (custom_cookies=%s)", bool(payload.cookies_txt and payload.cookies_txt.strip()))
+    return await asyncio.to_thread(fetch_video_info, payload.url, payload.cookies_txt)
 
 
 @app.get("/api/info")
@@ -117,13 +133,20 @@ async def _stream_converted_file(converted: ConvertedAudio, chunk_size: int = 65
 
 @app.post("/api/download")
 async def download_audio_post(payload: DownloadRequest) -> StreamingResponse:
-    logger.info("Starting audio conversion: format=%s quality=%s sample_rate=%s", payload.format, payload.quality, payload.sample_rate)
+    logger.info(
+        "Starting audio conversion: format=%s quality=%s sample_rate=%s custom_cookies=%s",
+        payload.format,
+        payload.quality,
+        payload.sample_rate,
+        bool(payload.cookies_txt and payload.cookies_txt.strip()),
+    )
     converted = await asyncio.to_thread(
         download_and_convert_audio,
         payload.url,
         payload.format,
         payload.quality,
         payload.sample_rate,
+        payload.cookies_txt,
     )
 
     headers = {
