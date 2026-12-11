@@ -85,28 +85,48 @@ def get_ffmpeg_path() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def get_deno_path() -> str | None:
-    """Locate the bundled Deno binary (from PyPI `deno` package) or system PATH."""
+def get_js_runtime() -> tuple[str, str] | None:
+    """Locate a bundled JS runtime inside site-packages (nodejs-wheel) or system PATH."""
+    try:
+        import nodejs_wheel  # type: ignore[import-not-found]
+
+        pkg_root = Path(nodejs_wheel.__file__).resolve().parent
+        bin_dir = pkg_root if os.name == "nt" else pkg_root / "bin"
+        exe_name = "node.exe" if os.name == "nt" else "node"
+        node_path = bin_dir / exe_name
+        if node_path.is_file():
+            return ("node", str(node_path))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("nodejs_wheel lookup failed: %s", exc)
+
     try:
         import deno  # type: ignore[import-not-found]
 
         bin_path = deno.find_deno_bin()
-        if bin_path and Path(bin_path).exists():
-            return str(bin_path)
+        if bin_path and Path(bin_path).is_file():
+            return ("deno", str(bin_path))
     except Exception as exc:  # noqa: BLE001
-        logger.debug("deno package lookup failed: %s", exc)
-    return shutil.which("deno")
+        logger.debug("deno lookup failed: %s", exc)
+
+    for name in ("deno", "node"):
+        found = shutil.which(name)
+        if found:
+            return (name, found)
+
+    return None
 
 
-def get_auth_status() -> dict[str, bool]:
-    """Report whether server-side cookies, proxy, and Deno JS runtime are configured."""
+def get_auth_status() -> dict[str, object]:
+    """Report whether server-side cookies, proxy, and JS runtime are configured."""
     has_raw = bool(os.getenv("YT_COOKIES", "").strip())
     has_b64 = bool(os.getenv("YT_COOKIES_BASE64", "").strip())
     has_proxy = bool(os.getenv("YT_PROXY", "").strip())
+    js_rt = get_js_runtime()
     return {
         "cookies_configured": has_raw or has_b64,
         "proxy_configured": has_proxy,
-        "deno_ready": bool(get_deno_path()),
+        "js_runtime": js_rt[0] if js_rt else None,
+        "js_runtime_ready": bool(js_rt),
     }
 
 
@@ -234,9 +254,10 @@ def _base_ydl_opts(cookie_file: str | None = None) -> dict[str, Any]:
         "cachedir": str(_TMP_BASE / "tubewave_ytdlp_cache"),
         "ffmpeg_location": get_ffmpeg_path(),
     }
-    deno_path = get_deno_path()
-    if deno_path:
-        opts["js_runtimes"] = {"deno": {"path": deno_path}}
+    js_rt = get_js_runtime()
+    if js_rt:
+        rt_name, rt_path = js_rt
+        opts["js_runtimes"] = {rt_name: {"path": rt_path}}
     if cookie_file:
         opts["cookiefile"] = cookie_file
     proxy = os.getenv("YT_PROXY", "").strip()

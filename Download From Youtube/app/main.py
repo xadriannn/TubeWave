@@ -100,7 +100,7 @@ async def health_check() -> dict[str, object]:
     return {
         "status": "ok",
         "service": "TubeWave",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "formats": ["mp3", "flac", "wav"],
         "ffmpeg_ready": Path(ffmpeg_path).exists(),
         **auth_status,
