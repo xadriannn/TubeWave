@@ -1,5 +1,6 @@
 fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
-yt-dlp[default,deno]>=2026.1.0
+yt-dlp[default]>=2026.1.0
+nodejs-wheel-binaries>=22.0.0
 imageio-ffmpeg>=0.6.0
 pydantic>=2.10.0
