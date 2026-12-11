@@ -64,17 +64,26 @@ npm i -g vercel
 vercel --prod
 ```
 
-## Environment Variables (Opsional)
+## Environment Variables (Opsional & Solusi Verifikasi Akun di Vercel)
 
-Atur di **Vercel Project Settings → Environment Variables** jika dibutuhkan:
+IP datacenter cloud (seperti Vercel/AWS) sering diminta YouTube untuk masuk ke akun guna verifikasi. TubeWave mendukung autentikasi resmi menggunakan cookies sesi YouTube Anda:
+
+Atur di **Vercel Project Settings → Environment Variables** (lalu klik **Redeploy**):
 
 | Variabel | Default | Keterangan |
 |---|---|---|
-| `MAX_DURATION_SECONDS` | `1800` (30 menit) | Batas maksimal durasi video yang dapat dikonversi. |
-| `YT_COOKIES_BASE64` | *(kosong)* | Cookies YouTube format Netscape (`cookies.txt`) yang di-encode ke Base64. Berguna jika YouTube meminta verifikasi bot pada IP datacenter cloud. |
+| `YT_COOKIES` | *(kosong)* | **Paling mudah:** Tempel langsung isi file `cookies.txt` (format Netscape) dari akun YouTube sekunder Anda. |
+| `YT_COOKIES_BASE64` | *(kosong)* | Alternatif `cookies.txt` yang di-encode ke Base64. |
 | `YT_PROXY` | *(kosong)* | URL proxy HTTP/SOCKS5 opsional untuk `yt-dlp`. |
+| `MAX_DURATION_SECONDS` | `1800` (30 menit) | Batas maksimal durasi video yang dapat dikonversi. |
 
-### Cara membuat `YT_COOKIES_BASE64` (jika diperlukan di cloud)
+> **Alternatif tanpa ubah Vercel:** Anda juga bisa membuka panel **Pengaturan Sesi YouTube (Cloud / Vercel)** langsung di halaman website untuk mengunggah file `cookies.txt` secara sementara (tidak disimpan di server).
+> **Tips keamanan:** Gunakan akun YouTube sekunder (bukan akun Google utama Anda) saat mengekspor `cookies.txt` untuk server cloud.
+
+### Cara memeriksa status konfigurasi di Vercel
+Buka `https://<domain-vercel-anda>.vercel.app/api/health` — pastikan `"cookies_configured": true` dan `"ffmpeg_ready": true`.
+
+### Cara membuat `YT_COOKIES_BASE64` (opsional)
 ```powershell
 # PowerShell
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("cookies.txt"))
