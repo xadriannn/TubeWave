@@ -800,6 +800,131 @@ body {
   box-shadow: 0 0 0 4px var(--accent-ring);
 }
 
+/* Optional Auth / Cookies Panel */
+.auth-panel {
+  margin-top: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  overflow: hidden;
+  transition: border-color 0.18s ease;
+}
+
+.auth-panel[open] {
+  border-color: var(--border-strong);
+}
+
+.auth-summary {
+  list-style: none;
+  padding: 12px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.auth-summary::-webkit-details-marker {
+  display: none;
+}
+
+.auth-summary:hover {
+  color: var(--text-primary);
+}
+
+.auth-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auth-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.auth-badge.badge-active {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.auth-badge.badge-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.auth-body {
+  padding: 0 15px 15px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-help {
+  margin: 12px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.auth-help code {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.auth-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.file-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cookies-textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.cookies-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.status-pill.status-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 /* Progress Panel */
 .progress-panel {
   margin-top: 22px;

@@ -225,6 +225,40 @@
           </div>
         </div>
 
+        <!-- Optional Cloud Session / Cookies Panel -->
+        <details id="authPanel" class="auth-panel">
+          <summary class="auth-summary">
+            <span class="auth-summary-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              <span>Pengaturan Sesi YouTube (Cloud / Vercel)</span>
+            </span>
+            <span id="authStatusBadge" class="auth-badge">Opsional</span>
+          </summary>
+          <div class="auth-body">
+            <p class="auth-help">
+              Jika YouTube meminta verifikasi akun pada IP server cloud, unggah file <code>cookies.txt</code> (format Netscape) dari akun YouTube sekunder Anda, atau atur variabel <code>YT_COOKIES</code> di Vercel. Cookies hanya digunakan sementara untuk permintaan ini dan <strong>tidak disimpan di server</strong>.
+            </p>
+            <div class="auth-toolbar">
+              <label class="btn-ghost-sm file-upload-btn" for="cookiesFileInput">
+                Unggah cookies.txt
+              </label>
+              <input id="cookiesFileInput" type="file" accept=".txt,text/plain" class="sr-only" />
+              <button type="button" id="clearCookiesBtn" class="btn-ghost-sm hidden">Hapus Cookies Sesi</button>
+            </div>
+            <label for="cookiesTextarea" class="sr-only">Isi Netscape cookies.txt</label>
+            <textarea
+              id="cookiesTextarea"
+              class="cookies-textarea"
+              rows="3"
+              spellcheck="false"
+              placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;..."
+            ></textarea>
+          </div>
+        </details>
+
         <!-- Progress Panel -->
         <div id="progressPanel" class="progress-panel hidden" aria-live="polite">
           <div class="progress-header">

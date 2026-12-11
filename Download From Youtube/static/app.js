@@ -33,6 +33,7 @@
 
   const HISTORY_KEY = "tubewave_history_v1";
   const THEME_KEY = "tubewave_theme_v1";
+  const COOKIES_SESSION_KEY = "tubewave_cookies_session_v1";
   const MAX_HISTORY = 8;
 
   const state = {
@@ -40,6 +41,7 @@
     currentVideo: null,
     isFetchingInfo: false,
     isDownloading: false,
+    serverCookiesConfigured: false,
     abortController: null,
     toastTimer: null,
   };
@@ -82,6 +84,12 @@
   const historyList = $("historyList");
   const clearHistoryBtn = $("clearHistoryBtn");
   const toastEl = $("toast");
+  const authPanel = $("authPanel");
+  const authStatusBadge = $("authStatusBadge");
+  const cookiesFileInput = $("cookiesFileInput");
+  const cookiesTextarea = $("cookiesTextarea");
+  const clearCookiesBtn = $("clearCookiesBtn");
+  const statusPillEl = document.querySelector(".status-pill");
 
   // Theme management
   function initTheme() {
@@ -234,16 +242,68 @@
     updateEstimatedSize();
   }
 
+  // Optional session cookies helpers (stored only in browser sessionStorage, never on server)
+  function getSessionCookies() {
+    return (cookiesTextarea.value || "").trim();
+  }
+
+  function updateAuthStatusUI(requiresAuthNow = false) {
+    const hasSession = getSessionCookies().length > 0;
+    clearCookiesBtn.classList.toggle("hidden", !hasSession);
+    authStatusBadge.classList.remove("badge-active", "badge-warn");
+
+    if (hasSession) {
+      authStatusBadge.textContent = "Cookies Sesi Aktif";
+      authStatusBadge.classList.add("badge-active");
+    } else if (state.serverCookiesConfigured) {
+      authStatusBadge.textContent = "Cookies Server Aktif";
+      authStatusBadge.classList.add("badge-active");
+    } else if (requiresAuthNow) {
+      authStatusBadge.textContent = "Perlu Cookies";
+      authStatusBadge.classList.add("badge-warn");
+      authPanel.open = true;
+    } else {
+      authStatusBadge.textContent = "Opsional";
+    }
+  }
+
+  async function checkServerHealth() {
+    try {
+      const res = await fetch("/api/health");
+      if (!res.ok) return;
+      const data = await res.json();
+      state.serverCookiesConfigured = Boolean(data.cookies_configured);
+      updateAuthStatusUI();
+    } catch {
+      // Non-fatal
+    }
+  }
+
   // Render video preview
   function renderPreview(video) {
     state.currentVideo = video;
     previewThumb.src = video.thumbnail || "";
     previewThumb.alt = `Thumbnail: ${video.title}`;
-    previewDuration.textContent = formatDuration(video.duration);
+    if (video.duration > 0) {
+      previewDuration.textContent = formatDuration(video.duration);
+      previewDuration.classList.remove("hidden");
+    } else {
+      previewDuration.classList.add("hidden");
+    }
     previewTitle.textContent = video.title;
     previewChannel.textContent = video.channel || "YouTube";
-    previewViews.textContent = formatViews(video.view_count) || "Audio Publik";
+    previewViews.textContent = formatViews(video.view_count) || (video.requires_auth ? "Pratinjau oEmbed" : "Audio Publik");
     previewLink.href = video.webpage_url || urlInput.value.trim();
+
+    if (statusPillEl) {
+      if (video.requires_auth) {
+        statusPillEl.textContent = "Perlu Cookies Sesi";
+        statusPillEl.classList.add("status-warn");
+      } else {
+        statusPillEl.textContent = "Siap Dikonversi";
+        statusPillEl.classList.remove("status-warn");
+      }
+    }
 
     const dateStr = formatUploadDate(video.upload_date);
     if (dateStr) {
@@ -256,6 +316,14 @@
     previewSkeleton.classList.add("hidden");
     videoPreview.classList.remove("hidden");
     updateEstimatedSize();
+
+    if (video.requires_auth) {
+      updateAuthStatusUI(true);
+      showError(
+        "Pratinjau berhasil dimuat, tetapi IP server ini memerlukan sesi login YouTube untuk mengunduh audio.",
+        "Unggah file cookies.txt pada panel Pengaturan Sesi YouTube di bawah, atau atur variabel YT_COOKIES di Vercel."
+      );
+    }
   }
 
   // Fetch video metadata
@@ -276,15 +344,23 @@
     previewSkeleton.classList.remove("hidden");
 
     try {
+      const payload = { url };
+      const cookiesTxt = getSessionCookies();
+      if (cookiesTxt) payload.cookies_txt = cookiesTxt;
+
       const res = await fetch("/api/info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw { message: data.detail || "Gagal mengambil informasi video.", hint: data.hint || "" };
+        throw {
+          message: data.detail || "Gagal mengambil informasi video.",
+          hint: data.hint || "",
+          code: data.code || "",
+        };
       }
 
       renderPreview(data);
@@ -293,6 +369,9 @@
       previewSkeleton.classList.add("hidden");
       state.currentVideo = null;
       updateEstimatedSize();
+      if (err.code === "YOUTUBE_AUTH_REQUIRED") {
+        updateAuthStatusUI(true);
+      }
       showError(
         err.message || "Tidak dapat terhubung ke server. Periksa koneksi internet Anda.",
         err.hint || ""
@@ -380,15 +459,19 @@
     });
 
     try {
+      const downloadPayload = {
+        url,
+        format,
+        quality,
+        sample_rate: sampleRate,
+      };
+      const cookiesTxt = getSessionCookies();
+      if (cookiesTxt) downloadPayload.cookies_txt = cookiesTxt;
+
       const response = await fetch("/api/download", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url,
-          format,
-          quality,
-          sample_rate: sampleRate,
-        }),
+        body: JSON.stringify(downloadPayload),
         signal: state.abortController.signal,
       });
 
@@ -397,6 +480,7 @@
         throw {
           message: errData.detail || `Gagal mengonversi audio (HTTP ${response.status}).`,
           hint: errData.hint || "",
+          code: errData.code || "",
         };
       }
 
@@ -491,6 +575,9 @@
         showToast("Unduhan dibatalkan.");
       } else {
         setProgressUI({ visible: false });
+        if (err && err.code === "YOUTUBE_AUTH_REQUIRED") {
+          updateAuthStatusUI(true);
+        }
         showError(
           err.message || "Terjadi kesalahan saat mengonversi atau mengunduh audio.",
           err.hint || ""
@@ -677,9 +764,51 @@
     showToast("Riwayat unduhan dibersihkan.");
   });
 
+  cookiesTextarea.addEventListener("input", () => {
+    const val = cookiesTextarea.value.trim();
+    if (val) {
+      sessionStorage.setItem(COOKIES_SESSION_KEY, val);
+    } else {
+      sessionStorage.removeItem(COOKIES_SESSION_KEY);
+    }
+    updateAuthStatusUI();
+  });
+
+  cookiesFileInput.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      cookiesTextarea.value = text.trim();
+      if (cookiesTextarea.value) {
+        sessionStorage.setItem(COOKIES_SESSION_KEY, cookiesTextarea.value);
+        updateAuthStatusUI();
+        hideError();
+        showToast("File cookies.txt dimuat untuk sesi ini.", "success");
+      }
+    } catch {
+      showToast("Gagal membaca file cookies.txt.");
+    } finally {
+      cookiesFileInput.value = "";
+    }
+  });
+
+  clearCookiesBtn.addEventListener("click", () => {
+    cookiesTextarea.value = "";
+    sessionStorage.removeItem(COOKIES_SESSION_KEY);
+    updateAuthStatusUI();
+    showToast("Cookies sesi dihapus.");
+  });
+
   // Boot
   initTheme();
   selectFormat("mp3");
   renderHistory();
   syncClearButton();
+  const savedSessionCookies = sessionStorage.getItem(COOKIES_SESSION_KEY);
+  if (savedSessionCookies) {
+    cookiesTextarea.value = savedSessionCookies;
+  }
+  updateAuthStatusUI();
+  checkServerHealth();
 })();
